@@ -69,6 +69,39 @@
                     .Replace("-", "")
                     .Replace("=", ""));
             }
+
+            /// <summary>
+            /// format a value as a single-quoted R string literal; backslashes,
+            /// quotes and control characters are escaped, so that text entered in
+            /// the instrument queue (sample name, comment, ...) can neither break
+            /// nor inject code into the R code that rawrr sources.
+            /// </summary>
+            /// <param name="value">any value; null gives ''</param>
+            /// <returns>an R string literal, e.g. 'patient\'s serum'</returns>
+            public static string ToRString(this object value)
+            {
+                var s = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+                var sb = new System.Text.StringBuilder(s.Length + 2);
+                sb.Append('\'');
+                foreach (char c in s)
+                {
+                    switch (c)
+                    {
+                        case '\\': sb.Append("\\\\"); break;
+                        case '\'': sb.Append("\\'"); break;
+                        case '\n': sb.Append("\\n"); break;
+                        case '\r': sb.Append("\\r"); break;
+                        case '\t': sb.Append("\\t"); break;
+                        case '\0': break; // R strings cannot contain nul
+                        default:
+                            if (c < ' ') sb.AppendFormat("\\x{0:x2}", (int)c);
+                            else sb.Append(c);
+                            break;
+                    }
+                }
+                sb.Append('\'');
+                return sb.ToString();
+            }
         }
 
         /// <summary>
@@ -109,64 +142,66 @@
             /// write file header (metainfo) into R code
             /// </summary>
             public static void PrintHeaderAsRcode(this IRawDataPlus rawFile, string filename)
-	    {
-		     using (System.IO.StreamWriter file =
-		                         new System.IO.StreamWriter(filename))
-		                     {
-                    file.WriteLine("#R\n\n");
-                    file.WriteLine("e$info <- list()\n");
-                    file.WriteLine("e$info$`RAW file` <- '" + Path.GetFileName(rawFile.FileName) + "'");
-                    file.WriteLine("e$info$`RAW file version` <- '" + rawFile.FileHeader.Revision + "'");
+            {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                var header = rawFile.FileHeader;
+                var instrument = rawFile.GetInstrumentData();
+                var run = rawFile.RunHeaderEx;
+                var sample = rawFile.SampleInformation;
+                int first = run.FirstSpectrum;
+                int last = run.LastSpectrum;
+
+                // names, order, and R types are part of the readFileHeader() API:
+                // strings via ToRString(), numbers as R code.
+                var info = new List<(string Name, string R)>
+                {
+                    ("RAW file", Path.GetFileName(rawFile.FileName).ToRString()),
+                    ("RAW file version", header.Revision.ToRString()),
                     // fixed en-US style format (as rawrr always printed it on en-US systems)
-                    file.WriteLine("e$info$`Creation date` <- '" +
-                        rawFile.FileHeader.CreationDate.ToString("M/d/yyyy h:mm:ss tt", System.Globalization.CultureInfo.InvariantCulture) + "'");
-                    file.WriteLine("e$info$Operator <- '" + rawFile.FileHeader.WhoCreatedId + "'");
-                    file.WriteLine("e$info$`Number of instruments` <- {0}", rawFile.InstrumentCount);
-                    file.WriteLine("e$info$Description <- '" + rawFile.FileHeader.FileDescription + "'");
-                    file.WriteLine("e$info$`Instrument model` <- '{0}'", rawFile.GetInstrumentData().Model);
-                    file.WriteLine("e$info$`Instrument name` <- '{0}'", rawFile.GetInstrumentData().Name);
-                    file.WriteLine("e$info$`Instrument method` <- '" + rawFile.SampleInformation.InstrumentMethodFile.Replace("\\", "/") + "'");
-                    //file.WriteLine("e$info$`Instrument method` <- '{0}'", rawFile.GetAllInstrumentFriendlyNamesFromInstrumentMethod().Length);
-                    file.WriteLine("e$info$`Serial number` <- '{0}'", rawFile.GetInstrumentData().SerialNumber);
-                    file.WriteLine("e$info$`Software version` <- '{0}'", rawFile.GetInstrumentData().SoftwareVersion);
-                    file.WriteLine("e$info$`Firmware version` <- '{0}'", rawFile.GetInstrumentData().HardwareVersion);
-                    file.WriteLine("e$info$Units <- '{0}'", rawFile.GetInstrumentData().Units);
-                    file.WriteLine("e$info$`Mass resolution` <- '{0:F3}'", rawFile.RunHeaderEx.MassResolution);
-                    file.WriteLine("e$info$`Number of scans` <- {0}", rawFile.RunHeaderEx.SpectraCount);
-             	    int firstScanNumber = rawFile.RunHeaderEx.FirstSpectrum;
-            	    int lastScanNumber = rawFile.RunHeaderEx.LastSpectrum;
-                    file.WriteLine("e$info$`Number of ms2 scans` <- {0}", Enumerable.Range(1, lastScanNumber - firstScanNumber).Count(x => rawFile.GetFilterForScanNumber(x).ToString().Contains("Full ms2")));
-                    file.WriteLine("e$info$`Scan range` <- c({0}, {1})", firstScanNumber, lastScanNumber);
-                    double startTime = rawFile.RunHeaderEx.StartTime;
-                    double endTime = rawFile.RunHeaderEx.EndTime;
-                    file.WriteLine("e$info$`Time range` <- c({0:F2}, {1:F2})", startTime, endTime);
-                    file.WriteLine("e$info$`Mass range` <- c({0:F4}, {1:F4})", rawFile.RunHeaderEx.LowMass, rawFile.RunHeaderEx.HighMass);
+                    ("Creation date", header.CreationDate.ToString("M/d/yyyy h:mm:ss tt", inv).ToRString()),
+                    ("Operator", header.WhoCreatedId.ToRString()),
+                    ("Number of instruments", rawFile.InstrumentCount.ToString(inv)),
+                    ("Description", header.FileDescription.ToRString()),
+                    ("Instrument model", instrument.Model.ToRString()),
+                    ("Instrument name", instrument.Name.ToRString()),
+                    ("Instrument method", sample.InstrumentMethodFile.Replace("\\", "/").ToRString()),
+                    ("Serial number", instrument.SerialNumber.ToRString()),
+                    ("Software version", instrument.SoftwareVersion.ToRString()),
+                    ("Firmware version", instrument.HardwareVersion.ToRString()),
+                    ("Units", instrument.Units.ToRString()),
+                    ("Mass resolution", run.MassResolution.ToString("F3", inv).ToRString()),
+                    ("Number of scans", run.SpectraCount.ToString(inv)),
+                    ("Number of ms2 scans", Enumerable.Range(first, last - first + 1)
+                        .Count(i => rawFile.GetFilterForScanNumber(i).MSOrder == MSOrderType.Ms2)
+                        .ToString(inv)),
+                    ("Scan range", string.Format(inv, "c({0}, {1})", first, last)),
+                    ("Time range", string.Format(inv, "c({0:F2}, {1:F2})", run.StartTime, run.EndTime)),
+                    ("Mass range", string.Format(inv, "c({0:F4}, {1:F4})", run.LowMass, run.HighMass)),
+                    ("Scan filter (first scan)", rawFile.GetFilterForScanNumber(first).ToString().ToRString()),
+                    ("Scan filter (last scan)", rawFile.GetFilterForScanNumber(last).ToString().ToRString()),
+                    ("Total number of filters", rawFile.GetFilters().Count.ToRString()),
+                    ("Sample name", sample.SampleName.ToRString()),
+                    ("Sample id", sample.SampleId.ToRString()),
+                    ("Sample type", sample.SampleType.ToRString()),
+                    ("Sample comment", sample.Comment.ToRString()),
+                    ("Sample vial", sample.Vial.ToRString()),
+                    ("Sample volume", sample.SampleVolume.ToRString()),
+                    ("Sample injection volume", sample.InjectionVolume.ToRString()),
+                    ("Sample row number", sample.RowNumber.ToRString()),
+                    ("Sample dilution factor", sample.DilutionFactor.ToRString()),
+                    ("Sample barcode", sample.Barcode.ToRString()),
+                };
+                for (int i = 0; i < 5; i++)
+                    info.Add(($"User text {i}", sample.UserText[i].ToRString()));
 
-                    var firstFilter = rawFile.GetFilterForScanNumber(firstScanNumber);
-                    var lastFilter = rawFile.GetFilterForScanNumber(lastScanNumber);
-                    int numberFilters = rawFile.GetFilters().Count;
-                    file.WriteLine("e$info$`Scan filter (first scan)` <- '{0}'", firstFilter.ToString());
-                    file.WriteLine("e$info$`Scan filter (last scan)` <- '{0}'", lastFilter.ToString());
-                    file.WriteLine("e$info$`Total number of filters` <- '{0}'", numberFilters);
-
-                    file.WriteLine("e$info$`Sample name` <- '{0}' ", rawFile.SampleInformation.SampleName);
-                    file.WriteLine("e$info$`Sample id` <- '{0}' ", rawFile.SampleInformation.SampleId);
-                    file.WriteLine("e$info$`Sample type` <- '{0}' ", rawFile.SampleInformation.SampleType);
-                    file.WriteLine("e$info$`Sample comment` <- '{0}' ", rawFile.SampleInformation.Comment);
-                    file.WriteLine("e$info$`Sample vial` <- '{0}' ", rawFile.SampleInformation.Vial);
-                    file.WriteLine("e$info$`Sample volume` <- '{0}' ", rawFile.SampleInformation.SampleVolume);
-                    file.WriteLine("e$info$`Sample injection volume` <- '{0}' ", rawFile.SampleInformation.InjectionVolume);
-                    file.WriteLine("e$info$`Sample row number` <- '{0}' ", rawFile.SampleInformation.RowNumber);
-                    file.WriteLine("e$info$`Sample dilution factor` <- '{0}' ", rawFile.SampleInformation.DilutionFactor);
-                    file.WriteLine("e$info$`Sample barcode` <- '{0}' ", rawFile.SampleInformation.Barcode);
-
-                    file.WriteLine("e$info$`User text 0` <- '{0}' ", rawFile.SampleInformation.UserText[0]);
-                    file.WriteLine("e$info$`User text 1` <- '{0}' ", rawFile.SampleInformation.UserText[1]);
-                    file.WriteLine("e$info$`User text 2` <- '{0}' ", rawFile.SampleInformation.UserText[2]);
-                    file.WriteLine("e$info$`User text 3` <- '{0}' ", rawFile.SampleInformation.UserText[3]);
-                    file.WriteLine("e$info$`User text 4` <- '{0}' ", rawFile.SampleInformation.UserText[4]);
-	    }
-	    }
+                using (var file = new StreamWriter(filename))
+                {
+                    file.WriteLine("#R\n");
+                    file.WriteLine("e$info <- list()");
+                    foreach (var (name, r) in info)
+                        file.WriteLine("e$info$`" + name + "` <- " + r);
+                }
+            }
 
 
             public static void GetIndex(this IRawDataPlus rawFile){

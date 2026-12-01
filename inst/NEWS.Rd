@@ -18,6 +18,13 @@
     is always written as \code{M/d/yyyy h:mm:ss AM/PM}. Previously, e.g.,
     CI runners wrote \code{02/13/2018 11:09:03} and German locales decimal
     commas into the generated R code.
+    \item \code{readFileHeader()}: text fields (e.g., sample name, comment,
+    barcode, user text) are escaped as R string literals; previously a
+    single quote or backslash in a sample name, e.g., patient's serum, made the generated
+    R code unparsable or could inject R code. \code{Number of ms2 scans}
+    now includes the last scan (it was off by one if the last scan is an
+    MS2 scan) and counts by MS order instead of matching \code{"Full ms2"}
+    in the scan filter.
     \item Status log values are read unformatted, i.e., with full precision
     instead of the display precision of the device (e.g., an ion gauge
     pressure of 1.36e-05 Torr was returned as 0).
